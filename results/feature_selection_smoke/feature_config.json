@@ -1,0 +1,39 @@
+{
+  "group": "A",
+  "selected_features": [
+    "PM25"
+  ],
+  "input_window": 12,
+  "cv_mae": 17.70465660095215,
+  "horizons": [
+    3,
+    6,
+    12,
+    24
+  ],
+  "shortlist": [
+    {
+      "group": "A",
+      "selected_features": [
+        "PM25"
+      ],
+      "input_window": 12,
+      "cv_mae": 17.70465660095215
+    },
+    {
+      "group": "B",
+      "selected_features": [
+        "PM25",
+        "Temperature",
+        "Relative Humidity",
+        "Precipitation",
+        "Clouds",
+        "Pressure",
+        "Wind Speed"
+      ],
+      "input_window": 12,
+      "cv_mae": 20.22612953186035
+    }
+  ],
+  "smoke": true
+}

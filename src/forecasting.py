@@ -1,8 +1,14 @@
-"""Shared code for notebooks 07 (GRU), 08 (Transformer) and 09 (test comparison).
+"""Shared code for notebooks 07 (GRU), 08 (Transformer), 09 (test comparison) and 10 (benchmark).
 
 Both models use the same data, splits, scaling, evaluation samples, tuning budget
 and training loop. Only the network architecture differs, so any gap between them
 comes from the architecture and not from the pipeline.
+
+Inputs of a forecast issued at hour t:
+  * past window   - the selected features (06) for hours t-window+1 .. t
+  * future block  - (optional, config 'future': True) forecasts already available at t for the
+                    coming hours: Open-Meteo weather and the CAMS PM2.5 forecast at t+h and their
+                    mean over (t, t+h], for every horizon h. See src/fetch_operational_met.py.
 """
 from __future__ import annotations
 
@@ -32,6 +38,9 @@ OPERATIONAL = {
     'Soil Moisture': ('lag', 120),
 }
 OPERATIONAL_FILE = Path('data') / 'external' / 'operational' / 'openmeteo_forecast_hourly.csv'
+FUTURE_FILE = Path('data') / 'external' / 'operational' / 'openmeteo_future_covariates.csv'
+FUTURE_WEATHER = ['temperature_2m', 'relative_humidity_2m', 'precipitation', 'wind_speed_10m',
+                  'cloud_cover', 'pressure_msl']
 
 
 # ----------------------------------------------------------------------------- setup
@@ -102,11 +111,13 @@ class WindowData:
         scaled = (self.raw - self.x_mean) / self.x_std
         self.scaled = np.nan_to_num(scaled, nan=0.0).astype('float32')  # NaN rows are never sampled
 
+        future_ok = self._build_future(root, train_rows)
+
         row_ok = np.isfinite(self.raw).all(axis=1) & np.isfinite(self.pm)
         window_ok = pd.Series(row_ok).rolling(max_window).sum().eq(max_window).to_numpy()
         hmax = int(self.H.max())
         pos = np.arange(max_window - 1, len(self.index) - hmax)
-        pos = pos[window_ok[pos] & np.isfinite(self.pm[pos[:, None] + self.H]).all(axis=1)]
+        pos = pos[window_ok[pos] & future_ok[pos] & np.isfinite(self.pm[pos[:, None] + self.H]).all(axis=1)]
 
         self.positions = {}
         for name, (start, end) in self.splits.items():
@@ -117,6 +128,32 @@ class WindowData:
         self.substitution = None
         if operational:
             self._apply_operational(root, max_window)
+
+    def _build_future(self, root: Path, train_rows):
+        """Future block for every issue hour p: value at p+h and mean over p+1..p+h of each forecast
+        variable. CAMS starts 08/2022: before that it is set to 0 and flagged by 'cams_available'."""
+        path = root / FUTURE_FILE
+        if not path.exists():
+            self.fut, self.future_names, self.n_future = None, [], 0
+            return np.ones(len(self.index), dtype=bool)
+        src = pd.read_csv(path, parse_dates=['time_local']).set_index('time_local').reindex(self.index)
+        cols = {}
+        for var in FUTURE_WEATHER + ['cams_pm25']:
+            s = src[var]
+            for h in self.H:
+                cols[f'{var}_at_{h}h'] = s.shift(-h)
+                cols[f'{var}_mean_{h}h'] = s.rolling(h).mean().shift(-h)
+        cols['cams_pm25_now'] = src['cams_pm25']
+        F = pd.DataFrame(cols, index=self.index)
+        cams_cols = [c for c in F if c.startswith('cams_pm25')]
+        F['cams_available'] = F[cams_cols].notna().all(axis=1).astype(float)
+        F.loc[F['cams_available'] == 0, cams_cols] = np.nan
+        mean, std = F[train_rows].mean(), F[train_rows].std().replace(0, 1).fillna(1)
+        self.fut = ((F - mean) / std).fillna(0).to_numpy(dtype='float32')
+        self.future_names = list(F.columns)
+        self.n_future = len(self.future_names)
+        weather_cols = [c for c in F if not c.startswith('cams')]
+        return F[weather_cols].notna().all(axis=1).to_numpy()
 
     def _apply_operational(self, root: Path, max_window):
         op = pd.read_csv(root / OPERATIONAL_FILE, parse_dates=['time_local'])
@@ -152,6 +189,9 @@ class WindowData:
                               'First_issue': self.index[p[0]], 'Last_issue': self.index[p[-1]]}
                              for k, p in self.positions.items()])
 
+    def split_positions(self, splits):
+        return np.concatenate([self.positions[s] for s in splits])
+
     def targets(self, pos):
         return self.pm[pos[:, None] + self.H]
 
@@ -166,11 +206,10 @@ class WindowData:
         d = self.targets(pos) - self.base(pos, mode)
         return d.mean(axis=0).astype('float32'), d.std(axis=0).astype('float32')
 
-    def scaled_targets(self, split, mode, mu, sd):
-        pos = self.positions[split]
+    def scaled_targets(self, pos, mode, mu, sd):
         return ((self.targets(pos) - self.base(pos, mode) - mu) / sd).astype('float32')
 
-    def tf_dataset(self, pos, window, y=None, batch=256, shuffle=False, seed=0):
+    def tf_dataset(self, pos, window, y=None, batch=256, shuffle=False, seed=0, future=False):
         values = tf.constant(self.scaled)
         offsets = tf.range(-window + 1, 1, dtype=tf.int32)
         if y is None:
@@ -178,8 +217,15 @@ class WindowData:
         ds = tf.data.Dataset.from_tensor_slices((pos.astype('int32'), y))
         if shuffle:
             ds = ds.shuffle(len(pos), seed=seed, reshuffle_each_iteration=True)
-        ds = ds.batch(batch).map(lambda p, t: (tf.gather(values, p[:, None] + offsets[None, :]), t),
-                                 num_parallel_calls=tf.data.AUTOTUNE)
+        ds = ds.batch(batch)
+        if future:
+            assert self.fut is not None, f'Thiếu {FUTURE_FILE} (chạy src/fetch_operational_met.py)'
+            fut = tf.constant(self.fut)
+            ds = ds.map(lambda p, t: ((tf.gather(values, p[:, None] + offsets[None, :]), tf.gather(fut, p)), t),
+                        num_parallel_calls=tf.data.AUTOTUNE)
+        else:
+            ds = ds.map(lambda p, t: (tf.gather(values, p[:, None] + offsets[None, :]), t),
+                        num_parallel_calls=tf.data.AUTOTUNE)
         return ds.prefetch(tf.data.AUTOTUNE)
 
 
@@ -190,16 +236,34 @@ def _compile(model, lr):
     return model
 
 
-def build_gru(window, n_features, units=64, layers=1, dropout=0.1, dense=64, lr=1e-3):
-    inp = tf.keras.Input(shape=(window, n_features))
+def _future_input(n_future, dense):
+    """Second input: the forecasts for the coming hours, encoded by a small MLP."""
+    inp = tf.keras.Input(shape=(n_future,), name='future')
+    x = tf.keras.layers.Dense(dense, activation='relu')(inp)
+    return inp, x
+
+
+def _head(parts, dense, dropout):
+    x = parts[0] if len(parts) == 1 else tf.keras.layers.Concatenate()(parts)
+    x = tf.keras.layers.Dense(dense, activation='relu')(x)
+    x = tf.keras.layers.Dropout(dropout)(x)
+    return tf.keras.layers.Dense(len(HORIZONS))(x)
+
+
+def build_gru(window, n_features, units=64, layers=1, dropout=0.1, dense=64, lr=1e-3, n_future=0):
+    inp = tf.keras.Input(shape=(window, n_features), name='past')
     x = inp
     for i in range(layers):
         # No recurrent_dropout so the fast cuDNN kernel is used on GPU
         x = tf.keras.layers.GRU(units, return_sequences=i < layers - 1)(x)
         x = tf.keras.layers.Dropout(dropout)(x)
-    x = tf.keras.layers.Dense(dense, activation='relu')(x)
-    out = tf.keras.layers.Dense(len(HORIZONS))(x)
-    return _compile(tf.keras.Model(inp, out, name='GRU'), lr)
+    inputs, parts = [inp], [x]
+    if n_future:
+        f_inp, f = _future_input(n_future, dense)
+        inputs.append(f_inp)
+        parts.append(f)
+    out = _head(parts, dense, dropout)
+    return _compile(tf.keras.Model(inputs, out, name='GRU'), lr)
 
 
 @tf.keras.utils.register_keras_serializable(package='pm25')
@@ -215,9 +279,9 @@ class PositionEmbedding(tf.keras.layers.Layer):
 
 
 def build_transformer(window, n_features, d_model=64, heads=4, layers=2, ff_mult=2,
-                      dropout=0.1, dense=64, lr=1e-3):
+                      dropout=0.1, dense=64, lr=1e-3, n_future=0):
     L = tf.keras.layers
-    inp = tf.keras.Input(shape=(window, n_features))
+    inp = tf.keras.Input(shape=(window, n_features), name='past')
     x = PositionEmbedding()(L.Dense(d_model)(inp))
     x = L.Dropout(dropout)(x)
     for _ in range(layers):  # pre-LayerNorm encoder block
@@ -232,10 +296,13 @@ def build_transformer(window, n_features, d_model=64, heads=4, layers=2, ff_mult
     x = L.LayerNormalization(epsilon=1e-6)(x)
     last = L.Flatten()(L.Cropping1D((window - 1, 0))(x))  # most recent hour
     pooled = L.GlobalAveragePooling1D()(x)                 # whole window
-    x = L.Dense(dense, activation='relu')(L.Concatenate()([last, pooled]))
-    x = L.Dropout(dropout)(x)
-    out = L.Dense(len(HORIZONS))(x)
-    return _compile(tf.keras.Model(inp, out, name='Transformer'), lr)
+    inputs, parts = [inp], [last, pooled]
+    if n_future:
+        f_inp, f = _future_input(n_future, dense)
+        inputs.append(f_inp)
+        parts.append(f)
+    out = _head(parts, dense, dropout)
+    return _compile(tf.keras.Model(inputs, out, name='Transformer'), lr)
 
 
 BUILDERS = {'gru': build_gru, 'transformer': build_transformer}
@@ -244,14 +311,18 @@ BUILDERS = {'gru': build_gru, 'transformer': build_transformer}
 # -------------------------------------------------------------------------- training
 
 class KeepBest(tf.keras.callbacks.Callback):
-    """Early stopping on val_loss that always restores the best epoch's weights."""
+    """Early stopping on val_loss that always restores the best epoch's weights.
+    Also records the learning rate of every epoch (to replay it when refitting)."""
 
     def __init__(self, patience):
         super().__init__()
         self.patience = patience
 
     def on_train_begin(self, logs=None):
-        self.best, self.best_epoch, self.wait, self.weights = np.inf, 0, 0, None
+        self.best, self.best_epoch, self.wait, self.weights, self.lrs = np.inf, 0, 0, None, []
+
+    def on_epoch_begin(self, epoch, logs=None):
+        self.lrs.append(float(tf.keras.backend.get_value(self.model.optimizer.learning_rate)))
 
     def on_epoch_end(self, epoch, logs=None):
         v = logs['val_loss']
@@ -269,35 +340,48 @@ class KeepBest(tf.keras.callbacks.Callback):
 
 
 def split_config(cfg: dict):
-    """A config holds the model params plus 'window' and 'target_mode'."""
-    params = {k: v for k, v in cfg.items() if k not in ('window', 'target_mode')}
-    return int(cfg['window']), cfg['target_mode'], params
+    """A config holds the model params plus 'window', 'target_mode' and 'future'."""
+    params = {k: v for k, v in cfg.items() if k not in ('window', 'target_mode', 'future')}
+    return int(cfg['window']), cfg['target_mode'], bool(cfg.get('future', False)), params
 
 
-def fit(kind, cfg, data: WindowData, seed, max_epochs=100, patience=10, batch=256, verbose=0):
-    window, mode, params = split_config(cfg)
+def fit(kind, cfg, data: WindowData, seed, max_epochs=100, patience=10, batch=256, verbose=0,
+        train_splits=('Train',), fixed_epochs=None, lr_schedule=None):
+    """Default: train on Train, early stopping on Validation.
+    fixed_epochs: train on `train_splits` for that many epochs without a validation set,
+    replaying `lr_schedule` (used to refit on Train + Validation)."""
+    window, mode, future, params = split_config(cfg)
     tf.keras.backend.clear_session()
     set_seed(seed)
     mu, sd = data.target_stats(mode)
-    train = data.tf_dataset(data.positions['Train'], window,
-                            data.scaled_targets('Train', mode, mu, sd), batch, shuffle=True, seed=seed)
-    val = data.tf_dataset(data.positions['Validation'], window,
-                          data.scaled_targets('Validation', mode, mu, sd), batch)
-    model = BUILDERS[kind](window, len(data.features), **params)
-    keep = KeepBest(patience)
-    lr_cb = tf.keras.callbacks.ReduceLROnPlateau(monitor='val_loss', factor=0.5,
-                                                 patience=max(2, patience // 3), min_lr=1e-5)
+    ptr = data.split_positions(train_splits)
+    train = data.tf_dataset(ptr, window, data.scaled_targets(ptr, mode, mu, sd), batch,
+                            shuffle=True, seed=seed, future=future)
+    model = BUILDERS[kind](window, len(data.features), n_future=data.n_future if future else 0, **params)
     t0 = time.time()
-    model.fit(train, validation_data=val, epochs=max_epochs, callbacks=[keep, lr_cb], verbose=verbose)
-    info = {'best_epoch': keep.best_epoch, 'train_seconds': round(time.time() - t0, 1),
-            'n_params': int(model.count_params()), 'target_mean': mu.tolist(), 'target_std': sd.tolist()}
+    if fixed_epochs is None:
+        pva = data.positions['Validation']
+        val = data.tf_dataset(pva, window, data.scaled_targets(pva, mode, mu, sd), batch, future=future)
+        keep = KeepBest(patience)
+        lr_cb = tf.keras.callbacks.ReduceLROnPlateau(monitor='val_loss', factor=0.5,
+                                                     patience=max(2, patience // 3), min_lr=1e-5)
+        model.fit(train, validation_data=val, epochs=max_epochs, callbacks=[keep, lr_cb], verbose=verbose)
+        best_epoch, lrs = keep.best_epoch, keep.lrs[:keep.best_epoch]
+    else:
+        lrs = list(lr_schedule or [])
+        cb = [tf.keras.callbacks.LearningRateScheduler(lambda e, lr: lrs[e] if e < len(lrs) else lr)]
+        model.fit(train, epochs=fixed_epochs, callbacks=cb, verbose=verbose)
+        best_epoch = fixed_epochs
+    info = {'best_epoch': best_epoch, 'lr_schedule': lrs, 'train_splits': list(train_splits),
+            'train_seconds': round(time.time() - t0, 1), 'n_params': int(model.count_params()),
+            'target_mean': mu.tolist(), 'target_std': sd.tolist()}
     return model, info
 
 
 def predict(model, cfg, info, data: WindowData, split, batch=1024):
-    window, mode, _ = split_config(cfg)
+    window, mode, future, _ = split_config(cfg)
     pos = data.positions[split]
-    out = model.predict(data.tf_dataset(pos, window, batch=batch), verbose=0)
+    out = model.predict(data.tf_dataset(pos, window, batch=batch, future=future), verbose=0)
     out = out * np.asarray(info['target_std']) + np.asarray(info['target_mean']) + data.base(pos, mode)
     return np.clip(out, 0, None)
 
@@ -352,7 +436,7 @@ def to_long(data: WindowData, split, pred, model_name):
 def diebold_mariano(err_a, err_b, h):
     """DM test on absolute errors with Newey-West variance (lag h-1).
     Negative statistic -> model A has lower error. Returns (stat, p_value)."""
-    d = np.abs(err_a) - np.abs(err_b)
+    d = np.abs(np.asarray(err_a)) - np.abs(np.asarray(err_b))
     n = len(d)
     dc = d - d.mean()
     var = np.sum(dc ** 2) / n
@@ -388,7 +472,7 @@ def sample_configs(space: dict, n: int, seed: int, always: list[dict] | None = N
 
 
 def tune(kind, configs, data: WindowData, out_csv: Path, seed=42, **fit_kw):
-    """Train each config once and score it on Validation. Results are appended to
+    """Train each config once on Train and score it on Validation. Results are appended to
     out_csv after every trial, so a disconnected Colab session can resume."""
     done = pd.read_csv(out_csv) if out_csv.exists() else pd.DataFrame()
     done_keys = set(done['config']) if len(done) else set()
@@ -412,31 +496,40 @@ def tune(kind, configs, data: WindowData, out_csv: Path, seed=42, **fit_kw):
     return pd.DataFrame(rows).sort_values('val_MAE').reset_index(drop=True)
 
 
-def needs_operational(features) -> bool:
-    return any(f in OPERATIONAL for f in features)
-
-
-def train_final(kind, cfg, data: WindowData, seeds, out_dir: Path, model_name, data_op=None, **fit_kw):
+def train_final(kind, cfg, data: WindowData, seeds, out_dir: Path, model_name, data_op=None,
+                refit_train_val=True, **fit_kw):
     """Train the chosen config with several seeds; the reported model is the seed average.
+
+    For each seed:
+      1. train on Train, early stopping on Validation -> Validation predictions, best epoch;
+      2. refit_train_val: train again on Train + Validation for that number of epochs, replaying the
+         same learning-rate schedule -> the model used for Test (it has seen the most recent year).
     data_op: WindowData(operational=True); adds Test predictions with real-time inputs."""
     out_dir.mkdir(parents=True, exist_ok=True)
     preds = {'Validation': [], 'Test': []}
     op_preds = []
     seed_rows = []
+    y_val, y_test = data.targets(data.positions['Validation']), data.targets(data.positions['Test'])
     for seed in seeds:
         model, info = fit(kind, cfg, data, seed, **fit_kw)
+        p = predict(model, cfg, info, data, 'Validation')
+        preds['Validation'].append(p)
+        seed_rows.append({'Seed': seed, 'Split': 'Validation', 'Epochs': info['best_epoch'], 'MAE': mae(y_val, p)})
+        if refit_train_val:
+            free(model)
+            model, info = fit(kind, cfg, data, seed, train_splits=('Train', 'Validation'),
+                              fixed_epochs=info['best_epoch'], lr_schedule=info['lr_schedule'],
+                              **{k: v for k, v in fit_kw.items() if k in ('batch', 'verbose')})
         model.save(out_dir / f'model_seed{seed}.keras')
         (out_dir / f'model_seed{seed}_info.json').write_text(json.dumps(info, indent=2))
-        for split in preds:
-            p = predict(model, cfg, info, data, split)
-            preds[split].append(p)
-            seed_rows.append({'Seed': seed, 'Split': split, 'Best_epoch': info['best_epoch'],
-                              'MAE': mae(data.targets(data.positions[split]), p)})
+        p = predict(model, cfg, info, data, 'Test')
+        preds['Test'].append(p)
+        seed_rows.append({'Seed': seed, 'Split': 'Test', 'Epochs': info['best_epoch'], 'MAE': mae(y_test, p)})
         if data_op is not None:
             p = predict(model, cfg, info, data_op, 'Test')
             op_preds.append(p)
-            seed_rows.append({'Seed': seed, 'Split': 'Test (vận hành)', 'Best_epoch': info['best_epoch'],
-                              'MAE': mae(data.targets(data.positions['Test']), p)})
+            seed_rows.append({'Seed': seed, 'Split': 'Test (vận hành)', 'Epochs': info['best_epoch'],
+                              'MAE': mae(y_test, p)})
         free(model)
         print(f'seed {seed}: xong')
     ensemble = {split: np.mean(v, axis=0) for split, v in preds.items()}
@@ -450,5 +543,7 @@ def train_final(kind, cfg, data: WindowData, seeds, out_dir: Path, model_name, d
         data_op.substitution.to_csv(out_dir / 'operational_substitution.csv', index=False)
     (out_dir / 'final_config.json').write_text(json.dumps(
         {'model': model_name, 'config': cfg, 'seeds': list(seeds), 'features': data.features,
-         'horizons': data.H.tolist()}, indent=2, ensure_ascii=False), encoding='utf-8')
+         'future_features': data.future_names if cfg.get('future') else [],
+         'refit_train_val': refit_train_val, 'horizons': data.H.tolist()},
+        indent=2, ensure_ascii=False), encoding='utf-8')
     return ensemble, pd.DataFrame(seed_rows)
