@@ -1,0 +1,64 @@
+Biến,Bước,Lý do
+PM25_lag_1,1a,nằm trong cửa sổ 24h (nhìn lại 1h)
+PM25_lag_2,1a,nằm trong cửa sổ 24h (nhìn lại 2h)
+PM25_lag_3,1a,nằm trong cửa sổ 24h (nhìn lại 3h)
+PM25_lag_6,1a,nằm trong cửa sổ 24h (nhìn lại 6h)
+PM25_lag_8,1a,nằm trong cửa sổ 24h (nhìn lại 8h)
+PM25_lag_12,1a,nằm trong cửa sổ 24h (nhìn lại 12h)
+PM25_roll_mean_6,1a,nằm trong cửa sổ 24h (nhìn lại 5h)
+PM25_roll_std_6,1a,nằm trong cửa sổ 24h (nhìn lại 5h)
+PM25_roll_mean_12,1a,nằm trong cửa sổ 24h (nhìn lại 11h)
+PM25_roll_std_12,1a,nằm trong cửa sổ 24h (nhìn lại 11h)
+PM25_roll_mean_24,1a,nằm trong cửa sổ 24h (nhìn lại 23h)
+PM25_roll_std_24,1a,nằm trong cửa sổ 24h (nhìn lại 23h)
+PM25_roll_max_6,1a,nằm trong cửa sổ 24h (nhìn lại 5h)
+PM25_roll_min_6,1a,nằm trong cửa sổ 24h (nhìn lại 5h)
+PM25_roll_max_24,1a,nằm trong cửa sổ 24h (nhìn lại 23h)
+PM25_roll_min_24,1a,nằm trong cửa sổ 24h (nhìn lại 23h)
+PM25_diff_1,1a,nằm trong cửa sổ 24h (nhìn lại 1h)
+PM10,1b,|ρ| = 0.97 với PM25
+Accumulated Hours of Rain,1b,|ρ| = 0.99 với Precipitation
+NO2,2,MAE tăng 0.000 khi xáo
+SO2,2,MAE tăng 0.000 khi xáo
+O3,2,MAE tăng 0.000 khi xáo
+Temperature,2,MAE tăng 0.000 khi xáo
+Relative Humidity,2,MAE tăng 0.000 khi xáo
+Precipitation,2,MAE tăng 0.000 khi xáo
+Clouds,2,MAE tăng 0.000 khi xáo
+Pressure,2,MAE tăng 0.000 khi xáo
+Wind Speed,2,MAE tăng 0.000 khi xáo
+wind_sin,2,MAE tăng 0.000 khi xáo
+wind_cos,2,MAE tăng 0.000 khi xáo
+wind_calm,2,MAE tăng 0.000 khi xáo
+wind_roll6,2,MAE tăng 0.000 khi xáo
+Pressure_anom_24,2,MAE tăng 0.000 khi xáo
+Soil Moisture,2,MAE tăng 0.000 khi xáo
+Boundary Layer Height,2,MAE tăng 0.000 khi xáo
+Wind Speed 10m,2,MAE tăng 0.000 khi xáo
+Fire Count 100km 3d,2,MAE tăng 0.000 khi xáo
+Fire FRP 100km 7d,2,MAE tăng 0.000 khi xáo
+PM10_PM25_ratio,2,MAE tăng 0.000 khi xáo
+hours_since_rain,2,MAE tăng 0.000 khi xáo
+rain_24h_sum,2,MAE tăng 0.000 khi xáo
+IsHoliday,2,MAE tăng 0.000 khi xáo
+hour_sin,2,MAE tăng 0.000 khi xáo
+hour_cos,2,MAE tăng 0.000 khi xáo
+dow_sin,2,MAE tăng 0.000 khi xáo
+dow_cos,2,MAE tăng 0.000 khi xáo
+month_sin,2,MAE tăng 0.000 khi xáo
+month_cos,2,MAE tăng 0.000 khi xáo
+PM25_lag_24,2,MAE tăng 0.000 khi xáo
+PM25_lag_36,2,MAE tăng 0.000 khi xáo
+PM25_lag_48,2,MAE tăng 0.000 khi xáo
+PM25_lag_72,2,MAE tăng 0.000 khi xáo
+PM25_lag_96,2,MAE tăng 0.000 khi xáo
+PM25_lag_120,2,MAE tăng 0.000 khi xáo
+PM25_lag_144,2,MAE tăng 0.000 khi xáo
+PM25_lag_168,2,MAE tăng 0.000 khi xáo
+PM25_roll_mean_72,2,MAE tăng 0.000 khi xáo
+PM25_roll_std_72,2,MAE tăng 0.000 khi xáo
+PM25_diff_24,2,MAE tăng 0.000 khi xáo
+PM25_same_hour_mean_3d,2,MAE tăng 0.000 khi xáo
+PM25_same_hour_mean_7d,2,MAE tăng 0.000 khi xáo
+PM25_same_hour_std_7d,2,MAE tăng 0.000 khi xáo
+PM25_same_hour_max_7d,2,MAE tăng 0.000 khi xáo
