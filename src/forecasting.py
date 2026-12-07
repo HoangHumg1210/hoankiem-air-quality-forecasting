@@ -131,29 +131,24 @@ class WindowData:
 
     def _build_future(self, root: Path, train_rows):
         """Future block for every issue hour p: value at p+h and mean over p+1..p+h of each forecast
-        variable. CAMS starts 08/2022: before that it is set to 0 and flagged by 'cams_available'."""
+        variable (weather only; CAMS PM2.5 is not used, see results/openaq_check/)."""
         path = root / FUTURE_FILE
         if not path.exists():
             self.fut, self.future_names, self.n_future = None, [], 0
             return np.ones(len(self.index), dtype=bool)
         src = pd.read_csv(path, parse_dates=['time_local']).set_index('time_local').reindex(self.index)
         cols = {}
-        for var in FUTURE_WEATHER + ['cams_pm25']:
+        for var in FUTURE_WEATHER:
             s = src[var]
             for h in self.H:
                 cols[f'{var}_at_{h}h'] = s.shift(-h)
                 cols[f'{var}_mean_{h}h'] = s.rolling(h).mean().shift(-h)
-        cols['cams_pm25_now'] = src['cams_pm25']
         F = pd.DataFrame(cols, index=self.index)
-        cams_cols = [c for c in F if c.startswith('cams_pm25')]
-        F['cams_available'] = F[cams_cols].notna().all(axis=1).astype(float)
-        F.loc[F['cams_available'] == 0, cams_cols] = np.nan
         mean, std = F[train_rows].mean(), F[train_rows].std().replace(0, 1).fillna(1)
         self.fut = ((F - mean) / std).fillna(0).to_numpy(dtype='float32')
         self.future_names = list(F.columns)
         self.n_future = len(self.future_names)
-        weather_cols = [c for c in F if not c.startswith('cams')]
-        return F[weather_cols].notna().all(axis=1).to_numpy()
+        return F.notna().all(axis=1).to_numpy()
 
     def _apply_operational(self, root: Path, max_window):
         op = pd.read_csv(root / OPERATIONAL_FILE, parse_dates=['time_local'])
