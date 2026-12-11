@@ -1,0 +1,76 @@
+{
+  "future_walking_schedule": true,
+  "selected_features": [
+    "PM25",
+    "Relative Humidity",
+    "Precipitation",
+    "Pressure",
+    "Wind Speed",
+    "wind_sin",
+    "wind_cos",
+    "Boundary Layer Height",
+    "Wind Speed 10m",
+    "hours_since_rain",
+    "IsHoliday",
+    "ho_guom_walking_street",
+    "hour_sin",
+    "hour_cos",
+    "dow_sin",
+    "dow_cos",
+    "month_sin",
+    "month_cos",
+    "PM25_roll_mean_24",
+    "PM25_roll_min_24",
+    "PM25_roll_std_72"
+  ],
+  "input_window": 24,
+  "horizons": [
+    3,
+    6,
+    12,
+    24
+  ],
+  "cv_mae": 7.818655524502377,
+  "seeds": [
+    42,
+    123,
+    7
+  ],
+  "smoke": false,
+  "groups": {
+    "walking_street": [
+      "ho_guom_walking_street"
+    ],
+    "wind": [
+      "Wind Speed",
+      "wind_sin",
+      "wind_cos",
+      "Wind Speed 10m"
+    ],
+    "thermo": [
+      "Relative Humidity",
+      "Pressure"
+    ],
+    "rain": [
+      "Precipitation",
+      "hours_since_rain"
+    ],
+    "mixing": [
+      "Boundary Layer Height"
+    ],
+    "calendar": [
+      "IsHoliday",
+      "hour_sin",
+      "hour_cos",
+      "dow_sin",
+      "dow_cos",
+      "month_sin",
+      "month_cos"
+    ],
+    "pm25_long": [
+      "PM25_roll_mean_24",
+      "PM25_roll_min_24",
+      "PM25_roll_std_72"
+    ]
+  }
+}
